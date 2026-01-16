@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Create post | CampusConnect</title>
+  </head>
+  <body>
+    <header>
+      <p><a href="/index.html">Back to home</a></p>
+      <nav aria-label="Top menu" id="topNav"></nav>
+    </header>
+
+    <main>
+      <h1>Create a post</h1>
+
+      <p id="error" aria-live="assertive"></p>
+      <p id="status" aria-live="polite"></p>
+
+      <form id="postForm">
+        <fieldset>
+          <legend>Post details</legend>
+
+          <p>
+            <label for="title">Title</label>
+            <input id="title" name="title" required />
+          </p>
+
+          <p>
+            <label for="subject">Subject</label>
+            <select id="subject" name="subject" required></select>
+          </p>
+
+          <p>
+            <label for="category">Category</label>
+            <select id="category" name="category" required></select>
+          </p>
+
+          <p>
+            <label for="content">Content</label>
+            <textarea id="content" name="content" rows="10" required></textarea>
+          </p>
+
+          <!-- New: optional file attachment -->
+          <p>
+            <label for="file">Add file (optional)</label>
+            <input id="file" name="file" type="file" />
+          </p>
+
+          <p>
+            <button type="submit">Create post</button>
+          </p>
+        </fieldset>
+      </form>
+    </main>
+
+    <script type="module">
+      import {
+        apiFetch,
+        buildCategoryOptions,
+        buildSubjectOptions,
+        getCurrentUser,
+        renderNav,
+        setLiveRegion,
+        setPageTitle,
+        focusFirstInvalid,
+      } from "./js/app.js";
+
+      const topNav = document.getElementById("topNav");
+      const form = document.getElementById("postForm");
+      const errorEl = document.getElementById("error");
+      const statusEl = document.getElementById("status");
+
+      const titleEl = document.getElementById("title");
+      const contentEl = document.getElementById("content");
+      const subjectSel = document.getElementById("subject");
+      const categorySel = document.getElementById("category");
+      const fileInput = document.getElementById("file");
+
+      setPageTitle("Create post");
+
+      buildSubjectOptions(subjectSel, "General");
+      buildCategoryOptions(categorySel, "question");
+
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        setLiveRegion("", errorEl);
+        setLiveRegion("", statusEl);
+
+        if (!form.checkValidity()) {
+          focusFirstInvalid(form);
+          return;
+        }
+
+        try {
+          setLiveRegion("Creating post...", statusEl);
+
+          const created = await apiFetch("/posts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              title: titleEl.value,
+              content: contentEl.value,
+              subject: subjectSel.value,
+              category: categorySel.value,
+            }),
+          });
+
+          // Optional file upload step
+          if (fileInput.files && fileInput.files.length > 0) {
+            const formData = new FormData();
+            formData.append("postId", String(created.id));
+            formData.append("file", fileInput.files[0]);
+
+            try {
+              await apiFetch("/files/upload", {
+                method: "POST",
+                body: formData,
+              });
+            } catch (e) {
+              // Do not block the user from seeing the post even if upload failed.
+              console.error("File upload failed:", e);
+              setLiveRegion(
+                "Post created, but the attached file could not be uploaded.",
+                errorEl
+              );
+            }
+          }
+
+          setLiveRegion("Post created.", statusEl);
+          window.location.href = `/post.html?id=${encodeURIComponent(
+            created.id
+          )}`;
+        } catch (e) {
+          setLiveRegion("", statusEl);
+          setLiveRegion(e.message || "Failed to create post.", errorEl);
+        }
+      });
+
+      (async () => {
+        const userRes = await getCurrentUser();
+        const user = userRes ? userRes : null;
+        renderNav(topNav, user);
+        if (!user) {
+          window.location.href = "/login.html";
+          return;
+        }
+        titleEl.focus();
+      })();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Login | CampusConnect</title>
+  </head>
+  <body>
+    <header>
+      <p><a href="/index.html">Back to home</a></p>
+      <nav aria-label="Top menu" id="topNav"></nav>
+    </header>
+
+    <main>
+      <h1>Login</h1>
+
+      <p id="error" aria-live="assertive"></p>
+      <p id="status" aria-live="polite"></p>
+
+      <form id="loginForm">
+        <fieldset>
+          <legend>Enter your credentials</legend>
+
+          <p>
+            <label for="username">Username</label>
+            <input id="username" name="username" autocomplete="username" required />
+          </p>
+
+          <p>
+            <label for="password">Password</label>
+            <input id="password" name="password" type="password" autocomplete="current-password" required />
+          </p>
+
+          <p>
+            <button type="submit">Login</button>
+          </p>
+        </fieldset>
+      </form>
+
+      <p>
+        Do not have an account?
+        <a href="/register.html">Register</a>
+      </p>
+    </main>
+
+<script type="module">
+  import {
+    apiFetch,
+    getCurrentUser,
+    renderNav,
+    setLiveRegion,
+    setPageTitle,
+    focusFirstInvalid,
+  } from "./js/app.js";
+
+  const topNav = document.getElementById("topNav");
+  const form = document.getElementById("loginForm");
+  const errorEl = document.getElementById("error");
+  const statusEl = document.getElementById("status");
+  const usernameEl = document.getElementById("username");
+  const passwordEl = document.getElementById("password");
+
+  setPageTitle("Login");
+
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    setLiveRegion("", errorEl);
+    setLiveRegion("", statusEl);
+
+    if (!form.checkValidity()) {
+      focusFirstInvalid(form);
+      return;
+    }
+
+    setLiveRegion("Logging in…", statusEl);
+
+    try {
+      const params = new URLSearchParams();
+      params.set("username", usernameEl.value);
+      params.set("password", passwordEl.value);
+
+      // 1) Attempt login (do NOT trust the response)
+      await apiFetch("/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: params.toString(),
+      });
+
+      // 2) Verify authentication state
+      const me = await getCurrentUser();
+
+      if (!me) {
+        throw new Error("Invalid username or password.");
+      }
+
+      setLiveRegion("Login successful.", statusEl);
+      window.location.href = "/index.html";
+    } catch (e) {
+      setLiveRegion("", statusEl);
+      setLiveRegion(e.message || "Login failed.", errorEl);
+      passwordEl.value = "";
+      passwordEl.focus();
+    }
+  });
+
+  (async () => {
+    const user = await getCurrentUser();
+    renderNav(topNav, user);
+    if (user) {
+      window.location.href = "/index.html";
+    } else {
+      usernameEl.focus();
+    }
+  })();
+</script>
+  </body>
+</html>

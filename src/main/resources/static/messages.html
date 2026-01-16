@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Messages | CampusConnect</title>
+  </head>
+  <body>
+    <header>
+      <p><a href="/index.html">Back to home</a></p>
+      <nav aria-label="Top menu" id="topNav"></nav>
+    </header>
+
+    <main>
+      <h1>Messages</h1>
+
+      <p id="error" aria-live="assertive"></p>
+      <p id="status" aria-live="polite"></p>
+
+      <section aria-labelledby="partnersHeading">
+        <h2 id="partnersHeading">Conversations</h2>
+        <ul id="partnerList"></ul>
+      </section>
+
+      <section aria-labelledby="newConversationHeading">
+        <h2 id="newConversationHeading">Start a new conversation</h2>
+        <form id="newConversationForm">
+          <p>
+            <label for="otherUsername">Username</label>
+            <input id="otherUsername" name="username" required />
+          </p>
+          <p>
+            <button type="submit">Open conversation</button>
+          </p>
+        </form>
+      </section>
+    </main>
+
+    <script type="module">
+      import {
+        apiFetch,
+        getCurrentUser,
+        renderNav,
+        setLiveRegion,
+        setPageTitle,
+        focusFirstInvalid,
+      } from "./js/app.js";
+
+      const topNav = document.getElementById("topNav");
+      const errorEl = document.getElementById("error");
+      const statusEl = document.getElementById("status");
+      const partnerList = document.getElementById("partnerList");
+      const form = document.getElementById("newConversationForm");
+      const otherUsername = document.getElementById("otherUsername");
+
+      setPageTitle("Messages");
+
+      function renderPartner(u) {
+        const li = document.createElement("li");
+        const a = document.createElement("a");
+        a.href = `/chat.html?userId=${encodeURIComponent(u.id)}`;
+        a.textContent = `${u.username} (${u.studyProgram})`;
+        li.appendChild(a);
+        return li;
+      }
+
+      async function loadPartners() {
+        setLiveRegion("", errorEl);
+        setLiveRegion("Loading conversations...", statusEl);
+        partnerList.innerHTML = "";
+
+        try {
+          const partners = await apiFetch("/messages/partners");
+          if (!Array.isArray(partners) || partners.length === 0) {
+            setLiveRegion("You have no conversations yet.", statusEl);
+            return;
+          }
+          for (const u of partners) {
+            partnerList.appendChild(renderPartner(u));
+          }
+          setLiveRegion(`${partners.length} conversation(s) found.`, statusEl);
+        } catch (e) {
+          setLiveRegion("", statusEl);
+          setLiveRegion(e.message || "Failed to load conversations.", errorEl);
+        }
+      }
+
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        setLiveRegion("", errorEl);
+
+        if (!form.checkValidity()) {
+          focusFirstInvalid(form);
+          return;
+        }
+
+        setLiveRegion("Looking up user...", statusEl);
+        try {
+          const u = await apiFetch(`/users/by-username?username=${encodeURIComponent(otherUsername.value)}`);
+          window.location.href = `/chat.html?userId=${encodeURIComponent(u.id)}`;
+        } catch (e) {
+          setLiveRegion("", statusEl);
+          setLiveRegion(e.message || "User not found.", errorEl);
+          otherUsername.focus();
+        }
+      });
+
+      (async () => {
+        const userRes = await getCurrentUser();
+        const user = userRes ? userRes : null;
+        renderNav(topNav, user);
+        if (!user) {
+          window.location.href = "/login.html";
+          return;
+        }
+        otherUsername.focus();
+        await loadPartners();
+      })();
+    </script>
+  </body>
+</html>

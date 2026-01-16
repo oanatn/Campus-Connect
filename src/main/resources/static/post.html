@@ -1,0 +1,578 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Post | CampusConnect</title>
+  </head>
+  <body>
+    <header>
+      <p><a href="/index.html">Back to home</a></p>
+      <nav aria-label="Top menu" id="topNav"></nav>
+    </header>
+
+    <main>
+      <article aria-labelledby="postTitle">
+        <h1 id="postTitle"></h1>
+
+        <p id="authorLine"></p>
+        <p id="studyProgram"></p>
+        <p id="tags"></p>
+        <p id="dates"></p>
+
+        <!-- New: attachment info -->
+        <p id="attachment"></p>
+
+        <!-- New: action buttons for this post -->
+        <p id="postActions"></p>
+
+        <section aria-labelledby="contentHeading">
+          <h2 id="contentHeading">Content</h2>
+          <div id="content"></div>
+        </section>
+      </article>
+
+      <section aria-labelledby="commentsHeading">
+        <h2 id="commentsHeading">Comments</h2>
+
+        <p id="status" aria-live="polite"></p>
+        <p id="error" aria-live="assertive"></p>
+
+        <div id="commentsContainer"></div>
+
+        <section id="commentFormContainer" hidden aria-label="Add a comment">
+          <h3>Add a comment</h3>
+          <form id="commentForm">
+            <p>
+              <label for="commentContent">Comment</label>
+              <textarea
+                id="commentContent"
+                name="commentContent"
+                rows="4"
+                required
+              ></textarea>
+            </p>
+            <p>
+              <button type="submit">Add comment</button>
+            </p>
+          </form>
+        </section>
+      </section>
+    </main>
+
+    <script type="module">
+      import {
+        apiFetch,
+        escapeHtml,
+        formatDateTime,
+        getCurrentUser,
+        getQueryParam,
+        renderNav,
+        setLiveRegion,
+        setPageTitle,
+      } from "./js/app.js";
+
+      const topNav = document.getElementById("topNav");
+      const titleEl = document.getElementById("postTitle");
+      const authorEl = document.getElementById("authorLine");
+      const programEl = document.getElementById("studyProgram");
+      const tagsEl = document.getElementById("tags");
+      const datesEl = document.getElementById("dates");
+      const attachmentEl = document.getElementById("attachment");
+      const postActionsEl = document.getElementById("postActions");
+      const contentEl = document.getElementById("content");
+      const statusEl = document.getElementById("status");
+      const errorEl = document.getElementById("error");
+      const commentsContainer = document.getElementById("commentsContainer");
+      const commentFormContainer = document.getElementById(
+        "commentFormContainer"
+      );
+      const commentForm = document.getElementById("commentForm");
+      const commentContent = document.getElementById("commentContent");
+
+      const postId = getQueryParam("id");
+      if (!postId) {
+        titleEl.textContent = "Missing post id";
+        setLiveRegion("No post id was provided.", errorEl);
+      }
+
+      const userCache = new Map();
+      async function getUserSummary(userId) {
+        if (userCache.has(userId)) return userCache.get(userId);
+        const u = await apiFetch(`/users/${userId}`);
+        userCache.set(userId, u);
+        return u;
+      }
+
+      function renderContent(text) {
+        const parts = String(text ?? "").split(/\r?\n/);
+        const frag = document.createDocumentFragment();
+        for (const line of parts) {
+          const p = document.createElement("p");
+          p.textContent = line;
+          frag.appendChild(p);
+        }
+        return frag;
+      }
+
+      function canEditOrDeletePost(post, user) {
+        if (!user || !post) return false;
+        return user.id === post.authorId || user.isAdmin;
+      }
+
+      function canEditOrDeleteComment(comment, user) {
+        if (!user || !comment) return false;
+        return user.id === comment.authorId || user.isAdmin;
+      }
+
+      function renderComment(comment, author, currentUser) {
+        const wrapper = document.createElement("article");
+
+        const heading = document.createElement("p");
+        const created = formatDateTime(comment.createdAt);
+        const updated = formatDateTime(comment.updatedAt);
+
+        let headingText = `Comment by ${author.username} at ${created}.`;
+        if (
+          comment.updatedAt &&
+          comment.createdAt &&
+          comment.updatedAt !== comment.createdAt
+        ) {
+          headingText += ` Updated at ${updated}.`;
+        }
+        heading.textContent = headingText;
+        wrapper.appendChild(heading);
+
+        const body = document.createElement("p");
+        body.textContent = comment.content ?? "";
+        wrapper.appendChild(body);
+
+        const actions = document.createElement("p");
+
+        // Report comment button (logged-in users only)
+        if (currentUser) {
+          const reportCommentBtn = document.createElement("button");
+          reportCommentBtn.type = "button";
+          reportCommentBtn.textContent = "Report comment";
+          reportCommentBtn.addEventListener("click", () => {
+            openReportDialog("COMMENT", comment.id);
+          });
+          actions.appendChild(reportCommentBtn);
+
+          if (currentUser.id !== author.id) {
+            const reportUserBtn = document.createElement("button");
+            reportUserBtn.type = "button";
+            reportUserBtn.textContent = `Report user ${author.username}`;
+            reportUserBtn.addEventListener("click", () => {
+              openReportDialog("USER", author.id);
+            });
+            actions.appendChild(reportUserBtn);
+          }
+        }
+
+        if (canEditOrDeleteComment(comment, currentUser)) {
+          const editBtn = document.createElement("button");
+          editBtn.type = "button";
+          editBtn.textContent = "Edit comment";
+          editBtn.addEventListener("click", () => {
+            openEditCommentForm(wrapper, comment, author, currentUser);
+          });
+          actions.appendChild(editBtn);
+
+          const deleteBtn = document.createElement("button");
+          deleteBtn.type = "button";
+          deleteBtn.textContent = "Delete comment";
+          deleteBtn.addEventListener("click", async () => {
+            if (
+              !window.confirm("Are you sure you want to delete this comment?")
+            ) {
+              return;
+            }
+            setLiveRegion("Deleting comment...", statusEl);
+            try {
+              await apiFetch(`/comments/${encodeURIComponent(comment.id)}`, {
+                method: "DELETE",
+              });
+              const userRes = await getCurrentUser();
+              await loadPostAndComments(userRes);
+              setLiveRegion("Comment deleted.", statusEl);
+            } catch (e) {
+              setLiveRegion("", statusEl);
+              setLiveRegion(
+                e.message || "Failed to delete comment.",
+                errorEl
+              );
+            }
+          });
+          actions.appendChild(deleteBtn);
+        }
+
+        if (actions.childElementCount > 0) {
+          wrapper.appendChild(actions);
+        }
+
+        return wrapper;
+      }
+
+      function openEditCommentForm(container, comment, author, currentUser) {
+        container.innerHTML = "";
+
+        const heading = document.createElement("p");
+        heading.textContent = `Editing comment by ${author.username}`;
+        container.appendChild(heading);
+
+        const form = document.createElement("form");
+
+        const label = document.createElement("label");
+        label.setAttribute("for", `edit-comment-${comment.id}`);
+        label.textContent = "Comment text";
+        form.appendChild(label);
+
+        const textarea = document.createElement("textarea");
+        textarea.id = `edit-comment-${comment.id}`;
+        textarea.rows = 4;
+        textarea.required = true;
+        textarea.value = comment.content ?? "";
+        form.appendChild(textarea);
+
+        const buttonsP = document.createElement("p");
+
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "submit";
+        saveBtn.textContent = "Save";
+        buttonsP.appendChild(saveBtn);
+
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.textContent = "Cancel";
+        cancelBtn.addEventListener("click", async () => {
+          const userRes = await getCurrentUser();
+          await loadPostAndComments(userRes);
+        });
+        buttonsP.appendChild(cancelBtn);
+
+        form.appendChild(buttonsP);
+
+        form.addEventListener("submit", async (ev) => {
+          ev.preventDefault();
+          setLiveRegion("Updating comment...", statusEl);
+          try {
+            await apiFetch(`/comments/${encodeURIComponent(comment.id)}`, {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ content: textarea.value }),
+            });
+            const userRes = await getCurrentUser();
+            await loadPostAndComments(userRes);
+            setLiveRegion("Comment updated.", statusEl);
+          } catch (e) {
+            setLiveRegion("", statusEl);
+            setLiveRegion(
+              e.message || "Failed to update comment.",
+              errorEl
+            );
+          }
+        });
+
+        container.appendChild(form);
+        textarea.focus();
+      }
+
+      async function openReportDialog(targetType, targetId) {
+        const reason = window.prompt("Enter a reason for this report:");
+        if (!reason) {
+          return;
+        }
+
+        setLiveRegion("Sending report...", statusEl);
+        try {
+          await apiFetch("/reports", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              targetType,
+              targetId: Number(targetId),
+              reason,
+            }),
+          });
+          setLiveRegion("Report submitted for review.", statusEl);
+        } catch (e) {
+          setLiveRegion("", statusEl);
+          setLiveRegion(e.message || "Failed to submit report.", errorEl);
+        }
+      }
+
+      function renderPostActions(post, author, currentUser) {
+        postActionsEl.innerHTML = "";
+
+        if (currentUser) {
+          // Report post
+          const reportPostBtn = document.createElement("button");
+          reportPostBtn.type = "button";
+          reportPostBtn.textContent = "Report post";
+          reportPostBtn.addEventListener("click", () => {
+            openReportDialog("POST", post.id);
+          });
+          postActionsEl.appendChild(reportPostBtn);
+
+          // Report author (only if not yourself)
+          if (currentUser.id !== author.id) {
+            const reportAuthorBtn = document.createElement("button");
+            reportAuthorBtn.type = "button";
+            reportAuthorBtn.textContent = `Report user ${author.username}`;
+            reportAuthorBtn.addEventListener("click", () => {
+              openReportDialog("USER", author.id);
+            });
+            postActionsEl.appendChild(reportAuthorBtn);
+          }
+        }
+
+        if (!canEditOrDeletePost(post, currentUser)) {
+          return;
+        }
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.textContent = "Edit post";
+        editBtn.addEventListener("click", () => {
+          openEditPostForm(post, author, currentUser);
+        });
+        postActionsEl.appendChild(editBtn);
+
+        const deleteBtn = document.createElement("button");
+        deleteBtn.type = "button";
+        deleteBtn.textContent = "Delete post";
+        deleteBtn.addEventListener("click", async () => {
+          if (!window.confirm("Are you sure you want to delete this post?")) {
+            return;
+          }
+          setLiveRegion("Deleting post...", statusEl);
+          try {
+            await apiFetch(`/posts/${encodeURIComponent(post.id)}`, {
+              method: "DELETE",
+            });
+            window.location.href = "/index.html";
+          } catch (e) {
+            setLiveRegion("", statusEl);
+            setLiveRegion(e.message || "Failed to delete post.", errorEl);
+          }
+        });
+        postActionsEl.appendChild(deleteBtn);
+      }
+
+      function openEditPostForm(post, author, currentUser) {
+        // Replace the content with an edit form; other metadata remains visible.
+        contentEl.innerHTML = "";
+        const form = document.createElement("form");
+
+        const titleLabel = document.createElement("label");
+        titleLabel.setAttribute("for", "edit-title");
+        titleLabel.textContent = "Title";
+        form.appendChild(titleLabel);
+
+        const titleInput = document.createElement("input");
+        titleInput.id = "edit-title";
+        titleInput.required = true;
+        titleInput.value = post.title ?? "";
+        form.appendChild(titleInput);
+
+        const contentLabel = document.createElement("label");
+        contentLabel.setAttribute("for", "edit-content");
+        contentLabel.textContent = "Content";
+        form.appendChild(contentLabel);
+
+        const contentTextarea = document.createElement("textarea");
+        contentTextarea.id = "edit-content";
+        contentTextarea.rows = 10;
+        contentTextarea.required = true;
+        contentTextarea.value = post.content ?? "";
+        form.appendChild(contentTextarea);
+
+        const buttonsP = document.createElement("p");
+
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "submit";
+        saveBtn.textContent = "Save";
+        buttonsP.appendChild(saveBtn);
+
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.textContent = "Cancel";
+        cancelBtn.addEventListener("click", async () => {
+          const userRes = await getCurrentUser();
+          await loadPostAndComments(userRes);
+        });
+        buttonsP.appendChild(cancelBtn);
+
+        form.appendChild(buttonsP);
+
+        form.addEventListener("submit", async (ev) => {
+          ev.preventDefault();
+          setLiveRegion("Updating post...", statusEl);
+          try {
+            const updated = await apiFetch(
+              `/posts/${encodeURIComponent(post.id)}`,
+              {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  title: titleInput.value,
+                  content: contentTextarea.value,
+                }),
+              }
+            );
+            const userRes = await getCurrentUser();
+            await loadPostAndComments(userRes);
+            setLiveRegion("Post updated.", statusEl);
+          } catch (e) {
+            setLiveRegion("", statusEl);
+            setLiveRegion(e.message || "Failed to update post.", errorEl);
+          }
+        });
+
+        contentEl.appendChild(form);
+        titleInput.focus();
+      }
+
+      async function loadAttachmentForPost(post) {
+        // NOTE: the current backend does not expose a GET endpoint by post.
+        // If you add GET /files/post/{postId} returning UploadedFile, this will work.
+        // Otherwise this will silently do nothing.
+        attachmentEl.textContent = "";
+
+        if (!post) return;
+
+        try {
+          const fileMeta = await apiFetch(
+            `/files/post/${encodeURIComponent(post.id)}`
+          );
+
+          if (!fileMeta || !fileMeta.id) {
+            return;
+          }
+
+          const name = fileMeta.filename || "Attached file";
+          attachmentEl.textContent = `Attached file: ${name}. `;
+
+          const downloadLink = document.createElement("a");
+          downloadLink.href = `/files/${encodeURIComponent(
+            fileMeta.id
+          )}/download`;
+          downloadLink.textContent = "Download";
+          attachmentEl.appendChild(downloadLink);
+        } catch (e) {
+          if (e && e.status === 404) {
+            // No file for this post, ignore.
+            return;
+          }
+          console.error("Failed to load attachment:", e);
+        }
+      }
+
+      async function loadPostAndComments(currentUser) {
+        if (!postId) {
+          return;
+        }
+
+        setLiveRegion("Loading post...", statusEl);
+        commentsContainer.innerHTML = "";
+        contentEl.innerHTML = "";
+        attachmentEl.textContent = "";
+        postActionsEl.innerHTML = "";
+        errorEl.textContent = "";
+
+        try {
+          const post = await apiFetch(
+            `/posts/${encodeURIComponent(postId)}`
+          );
+          const author = await getUserSummary(post.authorId);
+
+          titleEl.textContent = post.title;
+          setPageTitle(post.title);
+
+          authorEl.textContent = `Author: ${author.username}`;
+          programEl.textContent = `Study program: ${author.studyProgram}`;
+          tagsEl.textContent = `Subject: ${post.subject}. Category: ${post.category}.`;
+
+          const created = formatDateTime(post.createdAt);
+          const updated = formatDateTime(post.updatedAt);
+          if (
+            post.updatedAt &&
+            post.createdAt &&
+            post.updatedAt !== post.createdAt
+          ) {
+            datesEl.textContent = `Created at ${created}. Updated at ${updated}.`;
+          } else {
+            datesEl.textContent = `Created at ${created}.`;
+          }
+
+          contentEl.appendChild(renderContent(post.content));
+          await loadAttachmentForPost(post);
+          renderPostActions(post, author, currentUser);
+
+          setLiveRegion("Loading comments...", statusEl);
+          const comments = await apiFetch(
+            `/comments/post/${encodeURIComponent(postId)}`
+          );
+
+          if (!Array.isArray(comments) || comments.length === 0) {
+            commentsContainer.textContent =
+              "This post has no comments. Be the first to comment!";
+          } else {
+            for (const c of comments) {
+              const cauthor = await getUserSummary(c.authorId);
+              commentsContainer.appendChild(
+                renderComment(c, cauthor, currentUser)
+              );
+            }
+          }
+
+          if (currentUser) {
+            commentFormContainer.hidden = false;
+          } else {
+            commentFormContainer.hidden = true;
+          }
+
+          setLiveRegion("", statusEl);
+        } catch (e) {
+          setLiveRegion("", statusEl);
+          setLiveRegion(e.message || "Failed to load post.", errorEl);
+        }
+      }
+
+      commentForm?.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        setLiveRegion("", errorEl);
+        setLiveRegion("Creating comment...", statusEl);
+
+        try {
+          await apiFetch("/comments", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              postId: Number(postId),
+              content: commentContent.value,
+            }),
+          });
+
+          commentContent.value = "";
+          commentContent.focus();
+          const userRes = await getCurrentUser();
+          await loadPostAndComments(userRes);
+          setLiveRegion("Comment created.", statusEl);
+        } catch (e) {
+          setLiveRegion("", statusEl);
+          setLiveRegion(e.message || "Failed to create comment.", errorEl);
+        }
+      });
+
+      (async () => {
+        const userRes = await getCurrentUser();
+        const user = userRes ? userRes : null;
+        renderNav(topNav, user);
+        await loadPostAndComments(user);
+      })();
+    </script>
+
+  </body>
+</html>

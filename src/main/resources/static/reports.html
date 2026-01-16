@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Reports | CampusConnect</title>
+  </head>
+  <body>
+    <header>
+      <h1>CampusConnect</h1>
+      <nav aria-label="Top menu" id="topNav"></nav>
+    </header>
+
+    <main>
+      <h2>Open reports</h2>
+
+      <section aria-labelledby="adminActionsHeading">
+        <h3 id="adminActionsHeading">Admin actions</h3>
+        <p>
+          <button type="button" id="banUserBtn">Ban/Delete user by username</button>
+        </p>
+
+        <dialog id="banUserDialog" aria-labelledby="banUserTitle">
+          <form method="dialog" id="banUserForm">
+            <h4 id="banUserTitle">Ban/Delete user</h4>
+
+            <p>
+              <label for="banUsername">Username</label><br />
+              <input
+                id="banUsername"
+                name="username"
+                type="text"
+                autocomplete="username"
+                required
+              />
+            </p>
+
+            <p id="banUserDialogStatus" aria-live="polite"></p>
+            <p id="banUserDialogError" aria-live="assertive"></p>
+
+            <p>
+              <button type="submit" value="lookup">Find user</button>
+              <button type="button" id="banUserDialogClose">Close</button>
+            </p>
+
+            <hr />
+
+            <div id="banUserConfirm" hidden>
+              <p id="banUserConfirmText"></p>
+              <p>
+                <button type="button" id="banUserConfirmYes">Yes, delete user</button>
+                <button type="button" id="banUserConfirmNo">No</button>
+              </p>
+            </div>
+          </form>
+        </dialog>
+      </section>
+
+      <p id="status" aria-live="polite"></p>
+      <p id="error" aria-live="assertive"></p>
+
+      <section aria-labelledby="reportsHeading">
+        <h3 id="reportsHeading">Reports</h3>
+        <div id="reportsContainer"></div>
+      </section>
+    </main>
+
+    <script type="module">
+      import {
+        apiFetch,
+        formatDateTime,
+        getCurrentUser,
+        renderNav,
+        setLiveRegion,
+        setPageTitle,
+      } from "./js/app.js";
+
+      const topNav = document.getElementById("topNav");
+      const statusEl = document.getElementById("status");
+      const errorEl = document.getElementById("error");
+      const reportsContainer = document.getElementById("reportsContainer");
+
+      // Ban/delete user modal
+      const banUserBtn = document.getElementById("banUserBtn");
+      const banUserDialog = document.getElementById("banUserDialog");
+      const banUserForm = document.getElementById("banUserForm");
+      const banUsernameInput = document.getElementById("banUsername");
+      const banUserDialogStatus = document.getElementById(
+        "banUserDialogStatus"
+      );
+      const banUserDialogError = document.getElementById(
+        "banUserDialogError"
+      );
+      const banUserDialogClose = document.getElementById("banUserDialogClose");
+      const banUserConfirm = document.getElementById("banUserConfirm");
+      const banUserConfirmText = document.getElementById("banUserConfirmText");
+      const banUserConfirmYes = document.getElementById("banUserConfirmYes");
+      const banUserConfirmNo = document.getElementById("banUserConfirmNo");
+
+      setPageTitle("Reports");
+
+      // ---------------------------------------------------------------------
+      // Simple client-side caches to avoid repeated lookups per report list.
+      // Each cache stores a Promise so concurrent requests coalesce.
+      // ---------------------------------------------------------------------
+
+      const userCache = new Map();
+      const postCache = new Map();
+      const commentCache = new Map();
+
+      function cached(cache, key, loader) {
+        if (cache.has(key)) return cache.get(key);
+        const p = (async () => loader())();
+        cache.set(key, p);
+        return p;
+      }
+
+      async function getUserSummary(userId) {
+        return cached(userCache, userId, () =>
+          apiFetch(`/users/${encodeURIComponent(userId)}`)
+        );
+      }
+
+      async function getPost(postId) {
+        return cached(postCache, postId, () =>
+          apiFetch(`/posts/${encodeURIComponent(postId)}`)
+        );
+      }
+
+      async function getComment(commentId) {
+        return cached(commentCache, commentId, () =>
+          apiFetch(`/comments/${encodeURIComponent(commentId)}`)
+        );
+      }
+
+      function buildPostLink(postId, text) {
+        const a = document.createElement("a");
+        a.href = `/post.html?id=${encodeURIComponent(postId)}`;
+        a.textContent = text || `Post #${postId}`;
+        return a;
+      }
+
+      // ---------------------------------------------------------------------
+      // Admin modal: ban/delete user by username
+      // ---------------------------------------------------------------------
+
+      let banUserTarget = null;
+
+      function resetBanUserDialog() {
+        banUserTarget = null;
+        banUserConfirm.hidden = true;
+        banUserConfirmText.textContent = "";
+        setLiveRegion("", banUserDialogStatus);
+        setLiveRegion("", banUserDialogError);
+      }
+
+      banUserBtn?.addEventListener("click", () => {
+        resetBanUserDialog();
+        if (typeof banUserDialog.showModal === "function") {
+          banUserDialog.showModal();
+        } else {
+          // Basic fallback for older browsers
+          banUserDialog.setAttribute("open", "");
+        }
+        banUsernameInput?.focus();
+      });
+
+      banUserDialogClose?.addEventListener("click", () => {
+        resetBanUserDialog();
+        banUserDialog.close();
+      });
+
+      banUserConfirmNo?.addEventListener("click", () => {
+        resetBanUserDialog();
+        banUsernameInput?.focus();
+      });
+
+      banUserForm?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        resetBanUserDialog();
+        const username = String(banUsernameInput?.value || "").trim();
+        if (!username) return;
+
+        setLiveRegion("Looking up user...", banUserDialogStatus);
+        try {
+          const user = await apiFetch(
+            `/users/by-username?username=${encodeURIComponent(username)}`
+          );
+          banUserTarget = user;
+          setLiveRegion("", banUserDialogStatus);
+          banUserConfirmText.textContent =
+            `Delete user '${user.username}' (ID ${user.id})? ` +
+            "This cannot be undone.";
+          banUserConfirm.hidden = false;
+        } catch (err) {
+          setLiveRegion("", banUserDialogStatus);
+          setLiveRegion(err.message || "User not found.", banUserDialogError);
+        }
+      });
+
+      banUserConfirmYes?.addEventListener("click", async () => {
+        if (!banUserTarget || typeof banUserTarget.id !== "number") return;
+        setLiveRegion("Deleting user...", banUserDialogStatus);
+        setLiveRegion("", banUserDialogError);
+        try {
+          await apiFetch(`/admin/users/${encodeURIComponent(banUserTarget.id)}`,
+            { method: "DELETE" }
+          );
+          setLiveRegion("User deleted.", banUserDialogStatus);
+          userCache.delete(banUserTarget.id);
+          // Close after a successful action to keep the flow crisp.
+          banUserDialog.close();
+        } catch (err) {
+          setLiveRegion("", banUserDialogStatus);
+          setLiveRegion(
+            err.message || "Failed to delete user.",
+            banUserDialogError
+          );
+        }
+      });
+
+      async function renderReport(report) {
+        const article = document.createElement("article");
+
+        const heading = document.createElement("h4");
+        const type = String(report.targetType || "").toUpperCase();
+
+        let senderLabel = `user #${report.senderID}`;
+        try {
+          const sender = await getUserSummary(report.senderID);
+          if (sender && sender.username) senderLabel = sender.username;
+        } catch {
+          // Leave fallback label.
+        }
+
+        // Build a helpful target label (and link where appropriate)
+        const targetWrap = document.createElement("span");
+
+        if (type === "POST") {
+          try {
+            const post = await getPost(report.targetID);
+            const link = buildPostLink(report.targetID, post?.title || null);
+            targetWrap.appendChild(link);
+          } catch {
+            targetWrap.textContent = `Post #${report.targetID}`;
+          }
+        } else if (type === "USER") {
+          try {
+            const u = await getUserSummary(report.targetID);
+            targetWrap.textContent = u?.username || `user #${report.targetID}`;
+          } catch {
+            targetWrap.textContent = `user #${report.targetID}`;
+          }
+        } else if (type === "COMMENT") {
+          // Comments link to the post they belong to.
+          try {
+            const comment = await getComment(report.targetID);
+            const postId = comment?.postId;
+            if (typeof postId === "number") {
+              let postTitle = null;
+              try {
+                const post = await getPost(postId);
+                postTitle = post?.title || null;
+              } catch {}
+
+              const link = buildPostLink(
+                postId,
+                postTitle ? `Comment on: ${postTitle}` : `Comment on post #${postId}`
+              );
+              targetWrap.appendChild(link);
+
+              // Include a short comment excerpt for admin context.
+              if (comment && typeof comment.content === "string") {
+                const excerpt = comment.content.trim();
+                if (excerpt) {
+                  const quote = document.createElement("blockquote");
+                  quote.textContent = excerpt.length > 240 ? `${excerpt.slice(0, 240)}…` : excerpt;
+                  article.appendChild(quote);
+                }
+              }
+            } else {
+              targetWrap.textContent = `comment #${report.targetID}`;
+            }
+          } catch {
+            targetWrap.textContent = `comment #${report.targetID}`;
+          }
+        } else {
+          targetWrap.textContent = String(report.targetType || "(unknown)");
+        }
+
+        heading.textContent = "";
+        heading.appendChild(
+          document.createTextNode(`Report from ${senderLabel} about `)
+        );
+        heading.appendChild(targetWrap);
+        article.appendChild(heading);
+
+        const metaP = document.createElement("p");
+        const created = formatDateTime(report.createdAt);
+        metaP.textContent = `Report ID ${report.id}. Sent at ${created}. Status: ${report.status}.`;
+        article.appendChild(metaP);
+
+        const reasonP = document.createElement("p");
+        reasonP.textContent = `Reason: ${report.reason || ""}`;
+        article.appendChild(reasonP);
+
+        const controls = document.createElement("p");
+
+        const dismissBtn = document.createElement("button");
+        dismissBtn.type = "button";
+        dismissBtn.textContent = "Dismiss";
+        dismissBtn.addEventListener("click", () =>
+          updateReportStatus(report.id, "DISMISSED")
+        );
+        controls.appendChild(dismissBtn);
+
+        // Target-specific "action + resolve" button
+        if (type === "POST") {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = "Delete post and mark complete";
+          btn.addEventListener("click", () => deleteTargetAndResolve(report));
+          controls.appendChild(btn);
+        } else if (type === "COMMENT") {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = "Delete comment and mark complete";
+          btn.addEventListener("click", () => deleteTargetAndResolve(report));
+          controls.appendChild(btn);
+        } else if (type === "USER") {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = "Ban user and mark complete";
+          btn.addEventListener("click", () => deleteTargetAndResolve(report));
+          controls.appendChild(btn);
+        } else {
+          const solvedBtn = document.createElement("button");
+          solvedBtn.type = "button";
+          solvedBtn.textContent = "Mark as solved";
+          solvedBtn.addEventListener("click", () =>
+            updateReportStatus(report.id, "RESOLVED")
+          );
+          controls.appendChild(solvedBtn);
+        }
+
+        article.appendChild(controls);
+        return article;
+      }
+
+      async function updateReportStatus(reportId, newStatus) {
+        setLiveRegion(`Updating report ${reportId}...`, statusEl);
+        try {
+          await apiFetch(
+            `/admin/reports/${encodeURIComponent(
+              reportId
+            )}?status=${encodeURIComponent(newStatus)}`,
+            { method: "PUT" }
+          );
+          setLiveRegion("Report updated.", statusEl);
+          await loadReports();
+        } catch (e) {
+          setLiveRegion("", statusEl);
+          setLiveRegion(
+            e.message || "Failed to update report status.",
+            errorEl
+          );
+        }
+      }
+
+      async function deleteTargetAndResolve(report) {
+        const type = String(report.targetType || "").toUpperCase();
+        const targetId = report.targetID;
+        const reportId = report.id;
+
+        const label =
+          type === "POST"
+            ? `post ${targetId}`
+            : type === "COMMENT"
+              ? `comment ${targetId}`
+              : type === "USER"
+                ? `user ${targetId}`
+                : `target ${targetId}`;
+
+        setLiveRegion(`Applying action for ${label}...`, statusEl);
+        setLiveRegion("", errorEl);
+
+        try {
+          if (type === "POST") {
+            try {
+              await apiFetch(`/admin/posts/${encodeURIComponent(targetId)}`,
+                { method: "DELETE" }
+              );
+              postCache.delete(targetId);
+            } catch (e) {
+              // If the post is already deleted, still allow resolving the report.
+              if (!(e && e.status === 404)) throw e;
+            }
+          } else if (type === "COMMENT") {
+            try {
+              await apiFetch(`/admin/comments/${encodeURIComponent(targetId)}`,
+                { method: "DELETE" }
+              );
+              commentCache.delete(targetId);
+            } catch (e) {
+              if (!(e && e.status === 404)) throw e;
+            }
+          } else if (type === "USER") {
+            try {
+              await apiFetch(`/admin/users/${encodeURIComponent(targetId)}`,
+                { method: "DELETE" }
+              );
+              userCache.delete(targetId);
+            } catch (e) {
+              if (!(e && e.status === 404)) throw e;
+            }
+          }
+
+          await apiFetch(
+            `/admin/reports/${encodeURIComponent(
+              reportId
+            )}?status=${encodeURIComponent("RESOLVED")}`,
+            { method: "PUT" }
+          );
+
+          setLiveRegion("Done.", statusEl);
+          await loadReports();
+        } catch (e) {
+          setLiveRegion("", statusEl);
+          setLiveRegion(
+            e.message || "Failed to apply action.",
+            errorEl
+          );
+        }
+      }
+
+      async function loadReports() {
+        setLiveRegion("Loading reports...", statusEl);
+        reportsContainer.innerHTML = "";
+        try {
+          const reports = await apiFetch("/admin/reports");
+          const openReports = Array.isArray(reports)
+            ? reports.filter(
+                (r) =>
+                  String(r.status || "").toUpperCase() === "OPEN"
+              )
+            : [];
+
+          if (openReports.length === 0) {
+            reportsContainer.textContent = "There are no open reports.";
+          } else {
+            for (const r of openReports) {
+              const node = await renderReport(r);
+              reportsContainer.appendChild(node);
+            }
+          }
+
+          setLiveRegion("", statusEl);
+        } catch (e) {
+          setLiveRegion("", statusEl);
+          setLiveRegion(
+            e.message || "Failed to load reports.",
+            errorEl
+          );
+        }
+      }
+
+      (async () => {
+        const userRes = await getCurrentUser();
+        const user = userRes ? userRes : null;
+        renderNav(topNav, user);
+
+        if (!user) {
+          window.location.href = "/login.html";
+          return;
+        }
+        if (!user.isAdmin) {
+          window.location.href = "/index.html";
+          return;
+        }
+
+        await loadReports();
+      })();
+    </script>
+  </body>
+</html>

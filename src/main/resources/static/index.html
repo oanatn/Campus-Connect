@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CampusConnect</title>
+  </head>
+  <body>
+    <header>
+      <h1>CampusConnect</h1>
+      <nav aria-label="Top menu" id="topNav"></nav>
+    </header>
+
+    <main>
+      <section aria-labelledby="postsHeading">
+        <h2 id="postsHeading">Posts</h2>
+
+        <p id="status" aria-live="polite"></p>
+        <p id="error" aria-live="assertive"></p>
+
+        <details>
+          <summary>Filter posts</summary>
+          <form id="filterForm">
+            <fieldset>
+              <legend>Choose tags</legend>
+
+              <p>
+                <label for="subject">Subject</label>
+                <select id="subject" name="subject" required></select>
+              </p>
+
+              <p>
+                <label for="category">Category</label>
+                <select id="category" name="category" required></select>
+              </p>
+
+              <p>
+                <button type="submit">Apply filter</button>
+                <button type="button" id="clearFilter" hidden>Clear filter</button>
+              </p>
+            </fieldset>
+          </form>
+        </details>
+
+        <ul id="postList"></ul>
+      </section>
+    </main>
+
+    <script type="module">
+      import {
+        apiFetch,
+        buildCategoryOptions,
+        buildSubjectOptions,
+        escapeHtml,
+        getCurrentUser,
+        renderNav,
+        setLiveRegion,
+        setPageTitle,
+      } from "./js/app.js";
+
+      const topNav = document.getElementById("topNav");
+      const postList = document.getElementById("postList");
+      const statusEl = document.getElementById("status");
+      const errorEl = document.getElementById("error");
+      const filterForm = document.getElementById("filterForm");
+      const clearBtn = document.getElementById("clearFilter");
+      const subjectSel = document.getElementById("subject");
+      const categorySel = document.getElementById("category");
+
+      setPageTitle("Home");
+
+      buildSubjectOptions(subjectSel, "General");
+      buildCategoryOptions(categorySel, "question");
+
+      const authorCache = new Map();
+      async function getUserSummary(userId) {
+        if (authorCache.has(userId)) return authorCache.get(userId);
+        const u = await apiFetch(`/users/${userId}`);
+        authorCache.set(userId, u);
+        return u;
+      }
+
+      function renderPostItem(post, author) {
+        const li = document.createElement("li");
+        const a = document.createElement("a");
+        a.href = `/post.html?id=${encodeURIComponent(post.id)}`;
+        a.textContent = post.title;
+
+        const meta = document.createElement("div");
+        meta.innerHTML =
+          `Author: ${escapeHtml(author.username)}. ` +
+          `Subject: ${escapeHtml(post.subject)}. ` +
+          `Category: ${escapeHtml(post.category)}.`;
+
+        li.appendChild(a);
+        li.appendChild(meta);
+        return li;
+      }
+
+      async function loadPosts({ subject, category } = {}) {
+        setLiveRegion("", errorEl);
+        setLiveRegion("Loading posts...", statusEl);
+        postList.innerHTML = "";
+
+        try {
+          let posts;
+          if (subject && category) {
+            posts = await apiFetch(
+              `/posts/filter?subject=${encodeURIComponent(subject)}&category=${encodeURIComponent(category)}`
+            );
+            clearBtn.hidden = false;
+          } else {
+            posts = await apiFetch("/posts");
+            clearBtn.hidden = true;
+          }
+
+          if (!Array.isArray(posts) || posts.length === 0) {
+            postList.innerHTML = "";
+            setLiveRegion("There are no posts to display.", statusEl);
+            return;
+          }
+
+          // Render sequentially to keep behavior predictable for assistive tech.
+          for (const p of posts) {
+            const author = await getUserSummary(p.authorId);
+            postList.appendChild(renderPostItem(p, author));
+          }
+
+          setLiveRegion(`${posts.length} post(s) shown.`, statusEl);
+        } catch (e) {
+          // If filter returns 400 for "no matches", show user-friendly message.
+          if (subject && category && e && e.status === 400) {
+            setLiveRegion("There are no posts containing these tags.", statusEl);
+            postList.innerHTML = "";
+            clearBtn.hidden = false;
+            return;
+          }
+          setLiveRegion("", statusEl);
+          setLiveRegion(e.message || "Failed to load posts.", errorEl);
+        }
+      }
+
+      filterForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const subject = subjectSel.value;
+        const category = categorySel.value;
+        await loadPosts({ subject, category });
+      });
+
+      clearBtn.addEventListener("click", async () => {
+        subjectSel.value = "General";
+        categorySel.value = "question";
+        await loadPosts();
+      });
+
+      (async () => {
+        const userRes = await getCurrentUser();
+        const user = userRes ? userRes : null;
+        renderNav(topNav, user);
+        await loadPosts();
+      })();
+    </script>
+  </body>
+</html>

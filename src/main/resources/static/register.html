@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Register | CampusConnect</title>
+  </head>
+  <body>
+    <header>
+      <p><a href="/index.html">Back to home</a></p>
+      <nav aria-label="Top menu" id="topNav"></nav>
+    </header>
+
+    <main>
+      <h1>Register</h1>
+
+      <p id="error" aria-live="assertive"></p>
+      <p id="status" aria-live="polite"></p>
+
+      <form id="registerForm">
+        <fieldset>
+          <legend>Create a new account</legend>
+
+          <p>
+            <label for="username">Username</label>
+            <input id="username" name="username" autocomplete="username" required />
+          </p>
+
+          <p>
+            <label for="email">Email</label>
+            <input id="email" name="email" type="email" autocomplete="email" required />
+          </p>
+
+          <p>
+            <label for="password">Password</label>
+            <input id="password" name="password" type="password" autocomplete="new-password" required />
+          </p>
+
+          <p>
+            <label for="studyProgram">Study program</label>
+            <input id="studyProgram" name="studyProgram" required />
+          </p>
+          <p>
+            Example: First year student at computer science.
+          </p>
+
+          <p>
+            <button type="submit">Register</button>
+          </p>
+        </fieldset>
+      </form>
+
+      <p>
+        Already have an account?
+        <a href="/login.html">Login</a>
+      </p>
+    </main>
+
+    <script type="module">
+      import {
+        apiFetch,
+        getCurrentUser,
+        renderNav,
+        setLiveRegion,
+        setPageTitle,
+        focusFirstInvalid,
+      } from "./js/app.js";
+
+      const topNav = document.getElementById("topNav");
+      const form = document.getElementById("registerForm");
+      const errorEl = document.getElementById("error");
+      const statusEl = document.getElementById("status");
+      const usernameEl = document.getElementById("username");
+      const emailEl = document.getElementById("email");
+      const passwordEl = document.getElementById("password");
+      const studyProgramEl = document.getElementById("studyProgram");
+
+      setPageTitle("Register");
+
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        setLiveRegion("", errorEl);
+
+        if (!form.checkValidity()) {
+          focusFirstInvalid(form);
+          return;
+        }
+
+        setLiveRegion("Registering...", statusEl);
+
+        try {
+          await apiFetch("/auth/register", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              username: usernameEl.value,
+              email: emailEl.value,
+              password: passwordEl.value,
+              studyProgram: studyProgramEl.value,
+            }),
+          });
+
+          setLiveRegion("Registration successful. Please log in.", statusEl);
+          window.location.href = "/login.html";
+        } catch (e) {
+          setLiveRegion("", statusEl);
+          setLiveRegion(e.message || "Registration failed.", errorEl);
+          passwordEl.value = "";
+          passwordEl.focus();
+        }
+      });
+
+      (async () => {
+        const userRes = await getCurrentUser();
+        const user = userRes ? userRes : null;
+        renderNav(topNav, user);
+        if (user) {
+          window.location.href = "/index.html";
+        } else {
+          usernameEl.focus();
+        }
+      })();
+    </script>
+  </body>
+</html>
